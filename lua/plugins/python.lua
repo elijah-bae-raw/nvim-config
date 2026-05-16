@@ -9,8 +9,10 @@ return {
         basedpyright = {
           settings = {
             basedpyright = {
+              openFilesOnly = false,
               analysis = {
                 typeCheckingMode = "standard",
+                diagnosticMode = "workspace",
                 inlayHints = {
                   functionReturnTypes = true,
                   variableTypes = true,
@@ -24,7 +26,7 @@ return {
         ruff = {
           init_options = {
             settings = {
-              lineLength = 120,
+              lineLength = 80,
             },
           },
         },
