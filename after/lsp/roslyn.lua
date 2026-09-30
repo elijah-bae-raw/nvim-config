@@ -10,8 +10,8 @@ return {
     -- Analyze open files by default. Change to "fullSolution" if you want
     -- project-wide diagnostics (uses more CPU/memory).
     ["csharp|background_analysis"] = {
-      dotnet_analyzer_diagnostics_scope = "openFiles",
-      dotnet_compiler_diagnostics_scope = "openFiles",
+      dotnet_analyzer_diagnostics_scope = "fullSolution",
+      dotnet_compiler_diagnostics_scope = "fullSolution",
     },
 
     -- Code lens: shows reference counts and test indicators above methods.
