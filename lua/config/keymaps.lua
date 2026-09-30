@@ -94,3 +94,4 @@ if os.getenv("TMUX") then
   vim.keymap.set('t', '<S-CR>', '\x1b[13;2u', { noremap = true })
 end
 
+require("herdr_agent").setup()

@@ -6,7 +6,8 @@
 -- detection, `herdr agent prompt/wait`, and persistence all keep working;
 -- closing the buffer only detaches.
 --
---   :HerdrAgent [claude|codex] [split|vsplit|tab]   spawn + open in a buffer
+--   :HerdrAgent [claude|codex] [name] [split|vsplit|tab]  spawn + open in a buffer
+--   :HerdrRename <name>  (or just `:file <name>` in the agent buffer)
 --   :HerdrAttach <name> [split|vsplit|tab]          reattach to a running agent
 --   :HerdrKill [name]                               close the agent's herdr tab
 --   visual <leader>hs                               send selection (no submit)
@@ -112,9 +113,16 @@ local function start_agent(name, kind, pane, tries)
   end)
 end
 
-function M.spawn(kind, where)
+local function default_name(kind)
+  return ("%s-%s"):format(kind, os.date("%H%M%S"))
+end
+
+function M.spawn(kind, where, name)
   kind = (kind and kind ~= "") and kind or "claude"
-  local name = ("%s-%s"):format(kind, os.date("%H%M%S"))
+  name = (name and name ~= "") and name or default_name(kind)
+  if herdr({ "agent", "get", name }) then
+    return notify(("an agent named %s already exists"):format(name), vim.log.levels.ERROR)
+  end
   local tab, err = create_tab(name)
   if not tab then
     return notify("could not create tab: " .. tostring(err), vim.log.levels.ERROR)
@@ -127,6 +135,45 @@ function M.spawn(kind, where)
     where
   )
   start_agent(name, kind, p.pane_id)
+end
+
+-- Prompt for a name (Enter accepts the default, <Esc> cancels), then spawn.
+function M.spawn_prompt(kind, where)
+  vim.ui.input({ prompt = ("Name for %s agent: "):format(kind), default = default_name(kind) }, function(name)
+    if name then
+      M.spawn(kind, where, vim.trim(name))
+    end
+  end)
+end
+
+-- Rename an agent buffer's agent: herdr agent name, tab label, buffer name.
+-- Sets vim.b.herdr_agent before renaming the buffer so the BufFilePost
+-- autocmd sees the names already match and doesn't recurse.
+function M.rename(new, buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  local pane, tab, old = vim.b[buf].herdr_pane, vim.b[buf].herdr_tab, vim.b[buf].herdr_agent
+  if not pane then
+    return notify("not in a herdr agent buffer", vim.log.levels.WARN)
+  end
+  if not new or new == "" or new == old then
+    pcall(vim.api.nvim_buf_set_name, buf, "herdr://" .. (old or ""))
+    return
+  end
+  local _, err = herdr({ "agent", "rename", pane, new })
+  if err then
+    -- keep nvim and herdr in sync: put the old buffer name back
+    pcall(vim.api.nvim_buf_set_name, buf, "herdr://" .. (old or ""))
+    return notify("rename failed: " .. err, vim.log.levels.ERROR)
+  end
+  if tab then
+    herdr({ "tab", "rename", tab, new })
+  end
+  vim.b[buf].herdr_agent = new
+  pcall(vim.api.nvim_buf_set_name, buf, "herdr://" .. new)
+  if M.last and M.last.pane == pane then
+    M.last.name = new
+  end
+  notify("renamed to " .. new)
 end
 
 function M.attach(name, where)
@@ -194,10 +241,25 @@ local function complete_agents()
   return names
 end
 
+-- Split :HerdrAgent args: first is the kind, split words pick the window,
+-- anything else is the name. e.g. `:HerdrAgent claude review vsplit`
+local WHERES = { split = "split", vsplit = "vsplit", tab = "tabnew" }
+local function parse_spawn_args(fargs)
+  local kind, where, name = fargs[1], nil, nil
+  for i = 2, #fargs do
+    if WHERES[fargs[i]] then
+      where = WHERES[fargs[i]]
+    else
+      name = fargs[i]
+    end
+  end
+  return kind, where, name
+end
+
 function M.setup()
-  local wheres = { "split", "vsplit", "tab" }
+  local wheres = vim.tbl_keys(WHERES)
   vim.api.nvim_create_user_command("HerdrAgent", function(o)
-    M.spawn(o.fargs[1], o.fargs[2] == "tab" and "tabnew" or o.fargs[2])
+    M.spawn(parse_spawn_args(o.fargs))
   end, {
     nargs = "*",
     complete = function(_, line)
@@ -205,21 +267,47 @@ function M.setup()
     end,
   })
   vim.api.nvim_create_user_command("HerdrAttach", function(o)
-    M.attach(o.fargs[1], o.fargs[2] == "tab" and "tabnew" or o.fargs[2])
+    M.attach(o.fargs[1], WHERES[o.fargs[2] or ""])
   end, {
     nargs = "+",
     complete = function(_, line)
       return #vim.split(line, "%s+") <= 2 and complete_agents() or wheres
     end,
   })
+  vim.api.nvim_create_user_command("HerdrRename", function(o)
+    M.rename(o.args)
+  end, { nargs = 1 })
   vim.api.nvim_create_user_command("HerdrKill", function(o)
     M.kill(o.fargs[1])
   end, { nargs = "?", complete = complete_agents })
 
+  -- `:file newname` on an agent buffer renames the herdr agent too.
+  vim.api.nvim_create_autocmd("BufFilePost", {
+    group = vim.api.nvim_create_augroup("herdr_agent_rename", { clear = true }),
+    callback = function(ev)
+      if not vim.b[ev.buf].herdr_pane then
+        return
+      end
+      local full = vim.api.nvim_buf_get_name(ev.buf)
+      -- `:f foo` gives an absolute path; `:f herdr://foo` keeps the prefix
+      local new = full:match("^herdr://(.+)$") or vim.fn.fnamemodify(full, ":t")
+      if new ~= vim.b[ev.buf].herdr_agent then
+        vim.schedule(function()
+          M.rename(new, ev.buf)
+        end)
+      elseif full ~= "herdr://" .. new then
+        -- same agent name, different spelling (e.g. an absolute path): tidy it
+        vim.schedule(function()
+          pcall(vim.api.nvim_buf_set_name, ev.buf, "herdr://" .. new)
+        end)
+      end
+    end,
+  })
+
   local map = vim.keymap.set
-  map("n", "<leader>hc", function() M.spawn("claude") end, { desc = "Herdr: new Claude" })
-  map("n", "<leader>hx", function() M.spawn("codex") end, { desc = "Herdr: new Codex" })
-  map("n", "<leader>hv", function() M.spawn("claude", "vsplit") end, { desc = "Herdr: new Claude (vsplit)" })
+  map("n", "<leader>hc", function() M.spawn_prompt("claude") end, { desc = "Herdr: new Claude" })
+  map("n", "<leader>hx", function() M.spawn_prompt("codex") end, { desc = "Herdr: new Codex" })
+  map("n", "<leader>hv", function() M.spawn_prompt("claude", "vsplit") end, { desc = "Herdr: new Claude (vsplit)" })
   map("x", "<leader>hs", M.send_selection, { desc = "Herdr: send selection" })
 end
 
