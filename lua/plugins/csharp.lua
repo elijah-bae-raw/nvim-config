@@ -68,6 +68,51 @@ return {
       if type(opts) == "function" then
         opts()
       end
+
+      local dap = require("dap")
+      dap.adapters.netcoredbg = {
+        type = "executable",
+        command = "/Users/ebaraw/Desktop/repos/third-party/netcoredbg/bin/netcoredbg",
+        args = { "--interpreter=vscode" },
+        options = {
+          detached = false,
+        },
+      }
+
+      local function pick_dotnet_process()
+        return require("dap.utils").pick_process({
+          prompt = "Select .NET process: ",
+          filter = function(process)
+            local name = process.name:lower()
+            return name:find("epic.cloud.cognitive.aiservices", 1, true)
+              or name:find("dotnet", 1, true)
+          end,
+        })
+      end
+
+      -- launch.json uses VS Code's adapter name; NetCoreDbg implements the
+      -- same CoreCLR DAP contract for Neovim. VS Code's C# extension normally
+      -- supplies processId for attach configurations, so do that here.
+      dap.adapters.coreclr = function(resolve, config)
+        config.justMyCode = false
+        config.enableStepFiltering = false
+
+        if config.request == "attach" and not config.processId then
+          local process_id = pick_dotnet_process()
+          if process_id == dap.ABORT then
+            return
+          end
+          config.processId = process_id
+        end
+        resolve(dap.adapters.netcoredbg)
+      end
+
+      table.insert(dap.configurations.cs, {
+        type = "netcoredbg",
+        name = "Attach to .NET process",
+        request = "attach",
+        processId = pick_dotnet_process,
+      })
     end,
   },
 }
